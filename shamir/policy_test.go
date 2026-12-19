@@ -3,6 +3,7 @@ package shamir
 import (
 	"bytes"
 	"errors"
+	"reflect"
 	"testing"
 )
 
@@ -203,5 +204,54 @@ func TestCombinePolicy_invalid(t *testing.T) {
 	_, err = CombinePolicy(Any(All(Leaf(), Leaf())), have)
 	if err == nil || errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("expect an error about the shares from a nested gate, got %v", err)
+	}
+}
+
+// countingReader is a deterministic io.Reader, so that two splits of the
+// same secret can be compared byte for byte.
+type countingReader struct {
+	n byte
+}
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	for i := range p {
+		r.n++
+		p[i] = r.n
+	}
+	return len(p), nil
+}
+
+func TestSplitPolicy_flatPolicyKeepsTheShareFormat(t *testing.T) {
+	secret := []byte("test")
+	policy := AtLeast(2, Leaf(), Leaf(), Leaf())
+
+	got, err := splitPolicy(&countingReader{}, secret, policy)
+	if err != nil {
+		t.Fatalf("splitPolicy: %v", err)
+	}
+	want, err := split(&countingReader{}, secret, 3, 2)
+	if err != nil {
+		t.Fatalf("split: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("splitPolicy gave %v, want the %v of split", got, want)
+	}
+
+	// Shares written by Split are read back by CombinePolicy,
+	recovered, err := CombinePolicy(policy, map[int][]byte{0: want[0], 2: want[2]})
+	if err != nil {
+		t.Fatalf("CombinePolicy on the shares of split: %v", err)
+	}
+	if !bytes.Equal(recovered, secret) {
+		t.Fatalf("CombinePolicy gave %v, want %v", recovered, secret)
+	}
+
+	// and shares written by SplitPolicy are read back by Combine.
+	recovered, err = Combine([][]byte{got[1], got[2]})
+	if err != nil {
+		t.Fatalf("Combine on the shares of splitPolicy: %v", err)
+	}
+	if !bytes.Equal(recovered, secret) {
+		t.Fatalf("Combine gave %v, want %v", recovered, secret)
 	}
 }
