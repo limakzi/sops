@@ -2,6 +2,9 @@ package config
 
 import (
 	"fmt"
+
+	"github.com/getsops/sops/v3"
+	"github.com/getsops/sops/v3/shamir"
 )
 
 // policyNode is one node of the access structure a creation rule describes in
@@ -31,6 +34,19 @@ func (n policyNode) children() []policyNode {
 		return n.Any
 	default:
 		return n.Of
+	}
+}
+
+// threshold returns how many of a gate's nodes have to be recovered before
+// the gate is.
+func (n policyNode) threshold() int {
+	switch {
+	case n.All != nil:
+		return len(n.All)
+	case n.Any != nil:
+		return 1
+	default:
+		return n.AtLeast
 	}
 }
 
@@ -66,4 +82,57 @@ func (n policyNode) validate() error {
 		}
 	}
 	return nil
+}
+
+// accessStructure turns the node into an access structure, appending the key
+// group of every leaf below it to groups. The order is the order in which the
+// access structure numbers its leaves, so that a share and the key group that
+// recovers it share an index.
+func (n policyNode) accessStructure(groups *[]sops.KeyGroup) (shamir.Policy, error) {
+	if n.Group != nil {
+		group, err := extractMasterKeys(*n.Group)
+		if err != nil {
+			return shamir.Policy{}, err
+		}
+		*groups = append(*groups, group)
+		return shamir.Leaf(), nil
+	}
+
+	children := make([]shamir.Policy, 0, len(n.children()))
+	for i, child := range n.children() {
+		structure, err := child.accessStructure(groups)
+		if err != nil {
+			return shamir.Policy{}, fmt.Errorf("node %d: %w", i, err)
+		}
+		children = append(children, structure)
+	}
+	return shamir.AtLeast(n.threshold(), children...), nil
+}
+
+// getPolicyFromCreationRule returns the access structure of a creation rule
+// along with the key group of each of its leaves, or nothing when the rule
+// sets no shamir_policy.
+func getPolicyFromCreationRule(cRule *creationRule) (*shamir.Policy, []sops.KeyGroup, error) {
+	if cRule.ShamirPolicy == nil {
+		return nil, nil, nil
+	}
+	if len(cRule.KeyGroups) > 0 {
+		return nil, nil, fmt.Errorf("cannot use both key_groups and shamir_policy in the same creation rule")
+	}
+	if cRule.ShamirThreshold != 0 {
+		return nil, nil, fmt.Errorf("cannot use both shamir_threshold and shamir_policy in the same creation rule")
+	}
+	if err := cRule.ShamirPolicy.validate(); err != nil {
+		return nil, nil, fmt.Errorf("invalid shamir_policy: %w", err)
+	}
+
+	var groups []sops.KeyGroup
+	structure, err := cRule.ShamirPolicy.accessStructure(&groups)
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid shamir_policy: %w", err)
+	}
+	if err := structure.Validate(); err != nil {
+		return nil, nil, fmt.Errorf("invalid shamir_policy: %w", err)
+	}
+	return &structure, groups, nil
 }

@@ -3,6 +3,8 @@ package config
 import (
 	"testing"
 
+	"github.com/getsops/sops/v3"
+	"github.com/getsops/sops/v3/shamir"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -22,13 +24,13 @@ creation_rules:
               of:
                 - group:
                     pgp:
-                    - first auditor
+                    - auditor1
                 - group:
                     age:
                     - age1lzd99uklcjnc0e7d860axevet2cz99ce9pq6tzuzd05l5nr28ams36nvun
                 - group:
                     pgp:
-                    - third auditor
+                    - auditor3
 `)
 
 func TestLoadConfigFileWithPolicy(t *testing.T) {
@@ -48,9 +50,9 @@ func TestLoadConfigFileWithPolicy(t *testing.T) {
 								{
 									AtLeast: 2,
 									Of: []policyNode{
-										leaf(keyGroup{PGP: []string{"first auditor"}}),
+										leaf(keyGroup{PGP: []string{"auditor1"}}),
 										leaf(keyGroup{Age: []string{"age1lzd99uklcjnc0e7d860axevet2cz99ce9pq6tzuzd05l5nr28ams36nvun"}}),
-										leaf(keyGroup{PGP: []string{"third auditor"}}),
+										leaf(keyGroup{PGP: []string{"auditor3"}}),
 									},
 								},
 							},
@@ -99,4 +101,96 @@ func TestPolicyNode_validate(t *testing.T) {
 			}
 		})
 	}
+}
+
+var sampleConfigWithPolicyAndGroups = []byte(`
+creation_rules:
+  - path_regex: ""
+    key_groups:
+    - pgp:
+      - alice
+    shamir_policy:
+      any:
+        - group:
+            pgp:
+            - bob
+`)
+
+var sampleConfigWithPolicyAndThreshold = []byte(`
+creation_rules:
+  - path_regex: ""
+    shamir_threshold: 2
+    shamir_policy:
+      any:
+        - group:
+            pgp:
+            - bob
+`)
+
+var sampleConfigWithInvalidPolicy = []byte(`
+creation_rules:
+  - path_regex: ""
+    shamir_policy:
+      of:
+        - group:
+            pgp:
+            - bob
+`)
+
+func TestCreationRuleWithPolicy(t *testing.T) {
+	conf, err := parseCreationRuleForFile(parseConfigFile(sampleConfigWithPolicy, t), "/conf/path", "whatever", nil)
+
+	assert.Nil(t, err)
+	assert.NotNil(t, conf.Policy)
+	assert.Equal(t, shamir.All(
+		shamir.Leaf(),
+		shamir.Any(
+			shamir.Leaf(),
+			shamir.AtLeast(2, shamir.Leaf(), shamir.Leaf(), shamir.Leaf()),
+		),
+	), *conf.Policy)
+
+	// Every leaf of the access structure has a key group, in the same order.
+	assert.Equal(t, conf.Policy.Leaves(), len(conf.KeyGroups))
+	assert.Equal(t, [][]string{
+		{"pgp: alice"},
+		{"pgp: bob"},
+		{"pgp: auditor1"},
+		{"age: age1lzd99uklcjnc0e7d860axevet2cz99ce9pq6tzuzd05l5nr28ams36nvun"},
+		{"pgp: auditor3"},
+	}, groupIDs(conf.KeyGroups))
+
+	// shamir_threshold stays empty: the access structure replaces it.
+	assert.Equal(t, 0, conf.ShamirThreshold)
+}
+
+func TestCreationRuleWithoutPolicy(t *testing.T) {
+	conf, err := parseCreationRuleForFile(parseConfigFile(sampleConfigWithGroups, t), "/conf/path", "whatever", nil)
+
+	assert.Nil(t, err)
+	assert.Nil(t, conf.Policy)
+	assert.NotEmpty(t, conf.KeyGroups)
+}
+
+func TestCreationRuleWithInvalidPolicy(t *testing.T) {
+	tests := map[string][]byte{
+		"with key_groups":       sampleConfigWithPolicyAndGroups,
+		"with shamir_threshold": sampleConfigWithPolicyAndThreshold,
+		"of without at_least":   sampleConfigWithInvalidPolicy,
+	}
+
+	for name, config := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := parseCreationRuleForFile(parseConfigFile(config, t), "/conf/path", "whatever", nil)
+			assert.NotNil(t, err)
+		})
+	}
+}
+
+func groupIDs(groups []sops.KeyGroup) [][]string {
+	result := make([][]string, 0, len(groups))
+	for _, group := range groups {
+		result = append(result, ids(group))
+	}
+	return result
 }

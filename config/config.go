@@ -20,6 +20,7 @@ import (
 	"github.com/getsops/sops/v3/kms"
 	"github.com/getsops/sops/v3/pgp"
 	"github.com/getsops/sops/v3/publish"
+	"github.com/getsops/sops/v3/shamir"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -278,8 +279,12 @@ func (f *configFile) load(bytes []byte) error {
 
 // Config is the configuration for a given SOPS file
 type Config struct {
-	KeyGroups               []sops.KeyGroup
-	ShamirThreshold         int
+	KeyGroups       []sops.KeyGroup
+	ShamirThreshold int
+	// Policy is the access structure of the key groups, set only when the
+	// creation rule describes one in shamir_policy. Its leaves are the key
+	// groups above, in the same order.
+	Policy                  *shamir.Policy
 	UnencryptedSuffix       string
 	EncryptedSuffix         string
 	UnencryptedRegex        string
@@ -490,14 +495,21 @@ func configFromRule(rule *creationRule, kmsEncryptionContext map[string]*string)
 		return nil, fmt.Errorf("error loading config: cannot use more than one of encrypted_suffix, unencrypted_suffix, encrypted_regex, unencrypted_regex, encrypted_comment_regex, or unencrypted_comment_regex for the same rule")
 	}
 
-	groups, err := getKeyGroupsFromCreationRule(rule, kmsEncryptionContext)
+	policy, groups, err := getPolicyFromCreationRule(rule)
 	if err != nil {
 		return nil, err
+	}
+	if policy == nil {
+		groups, err = getKeyGroupsFromCreationRule(rule, kmsEncryptionContext)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	return &Config{
 		KeyGroups:               groups,
 		ShamirThreshold:         rule.ShamirThreshold,
+		Policy:                  policy,
 		UnencryptedSuffix:       rule.UnencryptedSuffix,
 		EncryptedSuffix:         rule.EncryptedSuffix,
 		UnencryptedRegex:        rule.UnencryptedRegex,
