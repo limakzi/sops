@@ -1,6 +1,8 @@
 package shamir
 
 import (
+	"bytes"
+	"errors"
 	"testing"
 )
 
@@ -87,5 +89,119 @@ func TestPolicy_Satisfied(t *testing.T) {
 				t.Fatalf("Satisfied(%v) = %v, want %v", test.have, got, test.satisfied)
 			}
 		})
+	}
+}
+
+// nested is an access structure that mixes all three kinds of gate:
+// leaf 0 AND (leaf 1 OR two of leaves 2, 3 and 4).
+var nested = All(Leaf(), Any(Leaf(), AtLeast(2, Leaf(), Leaf(), Leaf())))
+
+func TestSplitCombinePolicy_everyAuthorizedSubset(t *testing.T) {
+	secret := []byte("test")
+
+	policies := map[string]Policy{
+		"leaf":          Leaf(),
+		"and":           All(Leaf(), Leaf()),
+		"or":            Any(Leaf(), Leaf(), Leaf()),
+		"two of three":  AtLeast(2, Leaf(), Leaf(), Leaf()),
+		"or of ands":    Any(All(Leaf(), Leaf()), All(Leaf(), Leaf())),
+		"and of or":     nested,
+		"two of groups": AtLeast(2, Leaf(), All(Leaf(), Leaf()), Any(Leaf(), Leaf())),
+	}
+
+	for name, policy := range policies {
+		t.Run(name, func(t *testing.T) {
+			shares, err := SplitPolicy(secret, policy)
+			if err != nil {
+				t.Fatalf("SplitPolicy: %v", err)
+			}
+			if len(shares) != policy.Leaves() {
+				t.Fatalf("got %d shares, want %d", len(shares), policy.Leaves())
+			}
+
+			leaves := policy.Leaves()
+			for subset := 0; subset < 1<<leaves; subset++ {
+				have := make(map[int][]byte)
+				present := make(map[int]bool)
+				for leaf := range leaves {
+					if subset&(1<<leaf) != 0 {
+						have[leaf] = shares[leaf]
+						present[leaf] = true
+					}
+				}
+
+				got, err := CombinePolicy(policy, have)
+				if policy.Satisfied(present) {
+					if err != nil {
+						t.Fatalf("CombinePolicy(%b): %v", subset, err)
+					}
+					if !bytes.Equal(got, secret) {
+						t.Fatalf("CombinePolicy(%b) = %v, want %v", subset, got, secret)
+					}
+					continue
+				}
+				if !errors.Is(err, ErrUnauthorized) {
+					t.Fatalf("CombinePolicy(%b) = %v, %v; want ErrUnauthorized", subset, got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestSplitPolicy_shareLength(t *testing.T) {
+	secret := []byte("test")
+
+	shares, err := SplitPolicy(secret, nested)
+	if err != nil {
+		t.Fatalf("SplitPolicy: %v", err)
+	}
+
+	// The root shares its secret among both children, which costs a byte.
+	// The OR gate below it hands out copies, which costs nothing, and the
+	// two of three gate below that costs another byte.
+	want := []int{5, 5, 6, 6, 6}
+	for leaf, share := range shares {
+		if len(share) != want[leaf] {
+			t.Fatalf("leaf %d has a share of %d bytes, want %d", leaf, len(share), want[leaf])
+		}
+	}
+}
+
+func TestSplitPolicy_invalid(t *testing.T) {
+	if _, err := SplitPolicy([]byte("test"), AtLeast(3, Leaf(), Leaf())); err == nil {
+		t.Fatalf("expect error for an invalid policy")
+	}
+
+	if _, err := SplitPolicy(nil, All(Leaf(), Leaf())); err == nil {
+		t.Fatalf("expect error for an empty secret")
+	}
+
+	random := failingReader{err: errors.New("no entropy")}
+	if _, err := splitPolicy(random, []byte("test"), nested); !errors.Is(err, random.err) {
+		t.Fatalf("expect error wrapping %v, got %v", random.err, err)
+	}
+
+	// An OR gate needs no randomness of its own, so this reaches the gate
+	// below it.
+	if _, err := splitPolicy(random, []byte("test"), Any(All(Leaf(), Leaf()))); !errors.Is(err, random.err) {
+		t.Fatalf("expect error wrapping %v from a nested gate, got %v", random.err, err)
+	}
+}
+
+func TestCombinePolicy_invalid(t *testing.T) {
+	if _, err := CombinePolicy(AtLeast(3, Leaf(), Leaf()), nil); err == nil {
+		t.Fatalf("expect error for an invalid policy")
+	}
+
+	// Two shares of different lengths cannot come from the same gate.
+	have := map[int][]byte{0: []byte("abc"), 1: []byte("ab")}
+	_, err := CombinePolicy(All(Leaf(), Leaf()), have)
+	if err == nil || errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expect an error about the shares, got %v", err)
+	}
+
+	_, err = CombinePolicy(Any(All(Leaf(), Leaf())), have)
+	if err == nil || errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expect an error about the shares from a nested gate, got %v", err)
 	}
 }
