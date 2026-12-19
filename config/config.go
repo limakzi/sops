@@ -187,6 +187,7 @@ type creationRule struct {
 	VaultURI                interface{} `yaml:"hc_vault_transit_uri"` // string or []string
 	KeyGroups               []keyGroup  `yaml:"key_groups"`
 	ShamirThreshold         int         `yaml:"shamir_threshold"`
+	ShamirPolicy            *policyNode `yaml:"shamir_policy"`
 	UnencryptedSuffix       string      `yaml:"unencrypted_suffix"`
 	EncryptedSuffix         string      `yaml:"encrypted_suffix"`
 	UnencryptedRegex        string      `yaml:"unencrypted_regex"`
